@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <title>LeadLoop CRM for small sales teams</title>
-<meta name="claude:search" content="LeadLoop is a demo CRM with a marketing landing page and pricing. It has a dashboard, contacts, a drag-and-drop Kanban deal pipeline, tasks and reports using sample data. Light design with a rust orange accent, a sliding promo banner, and demo sign up and log in pages.">
+<meta name="description" content="LeadLoop helps growing sales teams manage contacts, deals, follow-ups, and reports in one simple CRM.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="/styles.css">
 </head>
 <body>
 
 <div id="land">
-<div class="ad"><div class="track2"><a href="#pricing">🎉 Save 20% with annual billing</a><a href="#features">🚀 Drag and drop your deals to Won</a><a href="#dashboard">⏰ Never miss a follow-up. Try the demo</a></div></div>
+<div class="ad"><div class="track2"><a href="#pricing">🎉 Save 20% with annual billing</a><a href="#features">🚀 Drag and drop your deals to Won</a><a href="#signup">⏰ Never miss a follow-up. Create your account</a></div></div>
 <header class="nav"><div class="w row"><a class="logo" href="#home">LeadLoop</a><button class="menu-toggle" id="siteMenuToggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="siteMenu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span class="sr-only">Toggle navigation</span></button><nav class="nav-menu row" id="siteMenu" aria-label="Main navigation"><a class="link" href="#features">Features</a><a class="link" href="#pricing">Pricing</a><a class="link" href="#login">Log in</a><a class="btn p" href="#signup">Sign up free</a></nav></div></header>
 <section class="w hero"><div><p><span class="badge">Sales CRM</span></p><h1>Every lead <span class="hl">followed up</span>.<br>Every deal in view.</h1><p class="m">The CRM for growing sales teams and small businesses that have outgrown spreadsheets.</p><div class="row"><a class="btn p" href="#dashboard">Start Free Trial</a><button id="book">Book a Demo</button></div></div>
 <div class="board" aria-label="Pipeline preview"><div class="bc"><b>Lead</b><i class="d d1">Atlas Builders, $22k</i><i class="d d2">Pixelworks, $5k</i></div><div class="bc"><b>Proposal</b><i class="d d3">Brightline, $12k</i></div><div class="bc"><b>Won</b><i class="d d4">Sunrise, $9.6k</i></div><span class="sticker">+$9.6k closed today</span></div></section>
@@ -26,10 +26,11 @@
 <div id="appNavBackdrop" hidden></div>
 <header class="app-mobilebar"><button class="menu-toggle" id="appMenuToggle" type="button" aria-label="Open CRM navigation" aria-expanded="false" aria-controls="side"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span class="sr-only">Toggle CRM navigation</span></button><a class="logo app-mobile-logo" href="#home">LeadLoop</a><span class="app-mobile-avatar" id="appMobileAvatar" aria-label="Signed in"></span></header>
 <header class="app-topbar"><div id="pageHeading"></div><div class="row app-toolbar"><label class="app-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="q" type="search" placeholder="Search contacts and deals" aria-label="Search contacts and deals"></label><button class="p" id="new">+ Add Lead/Deal</button></div></header>
+<div id="appNotice" class="notice" role="alert" hidden></div>
 <div id="view"></div></main></div>
 <dialog id="dlg"></dialog><div id="auth" hidden></div>
 
-<script src="app.js"></script>
+<script src="/app.js"></script>
 
 </body>
 </html>
