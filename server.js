@@ -1,6 +1,5 @@
 import 'dotenv/config';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
@@ -9,8 +8,9 @@ import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import jwt from 'jsonwebtoken';
-import mysql from 'mysql2/promise';
 import nodemailer from 'nodemailer';
+import { attachDatabasePool } from '@vercel/functions';
+import pg from 'pg';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const publicDirectory = path.join(directory, 'public');
@@ -19,25 +19,19 @@ if (!jwtSecret || Buffer.byteLength(jwtSecret) < 32) {
   throw new Error('JWT_SECRET must be set to a random value at least 32 bytes long.');
 }
 
-const dbSslCa = process.env.DB_SSL_CA_CONTENT
-  || (process.env.DB_SSL_CA ? readFileSync(process.env.DB_SSL_CA, 'utf8') : undefined);
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) {
+  throw new Error('DATABASE_URL must be set to a PostgreSQL connection string.');
+}
 
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || '127.0.0.1',
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || 'leadloop',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'leadloop',
-  ...(dbSslCa
-    ? { ssl: { ca: dbSslCa } }
-    : {}),
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 0,
-  supportBigNumbers: true,
-  bigNumberStrings: true,
-  dateStrings: ['DATE'],
+const { Pool } = pg;
+const pool = new Pool({
+  connectionString: databaseUrl,
+  max: 10,
+  connectionTimeoutMillis: 10000,
+  idleTimeoutMillis: 10000,
 });
+if (process.env.VERCEL === '1') attachDatabasePool(pool);
 
 const app = express();
 const cookieName = 'leadloop_session';
@@ -299,8 +293,8 @@ const authenticate = asyncRoute(async (req, res, next) => {
 });
 
 async function getPublicUser(userId) {
-  const [rows] = await pool.execute(
-    'SELECT id, name, email FROM users WHERE id = ?',
+  const { rows } = await pool.query(
+    'SELECT id, name, email FROM users WHERE id = $1',
     [userId],
   );
   if (!rows[0]) {
@@ -310,21 +304,21 @@ async function getPublicUser(userId) {
 }
 
 async function recordActivity(connection, userId, leadId, description) {
-  await connection.execute(
-    'INSERT INTO lead_activities (user_id, lead_id, description) VALUES (?, ?, ?)',
+  await connection.query(
+    'INSERT INTO lead_activities (user_id, lead_id, description) VALUES ($1, $2, $3)',
     [userId, leadId, description],
   );
 }
 
 async function withTransaction(work) {
-  const connection = await pool.getConnection();
+  const connection = await pool.connect();
   try {
-    await connection.beginTransaction();
+    await connection.query('BEGIN');
     const result = await work(connection);
-    await connection.commit();
+    await connection.query('COMMIT');
     return result;
   } catch (error) {
-    await connection.rollback();
+    await connection.query('ROLLBACK');
     throw error;
   } finally {
     connection.release();
@@ -332,31 +326,30 @@ async function withTransaction(work) {
 }
 
 async function listLeads(userId) {
-  const [leads] = await pool.execute(
+  const { rows: leads } = await pool.query(
     `SELECT id, name, company, email, stage, value, owner,
             due_date AS due, status
      FROM leads
-     WHERE user_id = ?
+     WHERE user_id = $1
      ORDER BY updated_at DESC, id DESC`,
     [userId],
   );
   if (leads.length === 0) return [];
 
   const ids = leads.map(lead => String(lead.id));
-  const placeholders = ids.map(() => '?').join(', ');
-  const [tasks] = await pool.query(
+  const { rows: tasks } = await pool.query(
     `SELECT id, lead_id, title, due_date AS due, is_done AS done
      FROM lead_tasks
-     WHERE user_id = ? AND lead_id IN (${placeholders})
+     WHERE user_id = $1 AND lead_id = ANY($2::bigint[])
      ORDER BY due_date, id`,
-    [userId, ...ids],
+    [userId, ids],
   );
-  const [activities] = await pool.query(
-    `SELECT lead_id, DATE_FORMAT(created_at, '%Y-%m-%d') AS event_date, description
+  const { rows: activities } = await pool.query(
+    `SELECT lead_id, TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS event_date, description
      FROM lead_activities
-     WHERE user_id = ? AND lead_id IN (${placeholders})
+     WHERE user_id = $1 AND lead_id = ANY($2::bigint[])
      ORDER BY created_at DESC, id DESC`,
-    [userId, ...ids],
+    [userId, ids],
   );
 
   const tasksByLead = new Map();
@@ -406,8 +399,8 @@ async function findLead(userId, leadId) {
 }
 
 async function ensureLeadOwner(userId, leadId) {
-  const [rows] = await pool.execute(
-    'SELECT id FROM leads WHERE id = ? AND user_id = ?',
+  const { rows } = await pool.query(
+    'SELECT id FROM leads WHERE id = $1 AND user_id = $2',
     [leadId, userId],
   );
   if (!rows[0]) throw new HttpError(404, 'Lead not found.');
@@ -419,20 +412,21 @@ app.post('/api/auth/signup', signupLimiter, requireSameOrigin, asyncRoute(async 
   const email = validateEmail(body.email);
   const password = requirePassword(body.password);
   const passwordHash = await bcrypt.hash(password, 12);
-  let result;
+  let userId;
   try {
-    [result] = await pool.execute(
-      'INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)',
+    const result = await pool.query(
+      'INSERT INTO users (name, email, password_hash) VALUES ($1, $2, $3) RETURNING id',
       [name, email, passwordHash],
     );
+    userId = String(result.rows[0].id);
   } catch (error) {
-    if (error.code === 'ER_DUP_ENTRY') {
+    if (error.code === '23505') {
       throw new HttpError(409, 'An account with that email already exists.');
     }
     throw error;
   }
 
-  const user = await getPublicUser(String(result.insertId));
+  const user = await getPublicUser(userId);
   setSessionCookie(res, user.id);
   res.status(201).json({ user });
 }));
@@ -441,8 +435,8 @@ app.post('/api/auth/login', loginLimiter, requireSameOrigin, asyncRoute(async (r
   const body = req.body || {};
   const email = validateEmail(body.email);
   const password = typeof body.password === 'string' ? body.password : '';
-  const [rows] = await pool.execute(
-    'SELECT id, password_hash FROM users WHERE email = ?',
+  const { rows } = await pool.query(
+    'SELECT id, password_hash FROM users WHERE email = $1',
     [email],
   );
   const candidate = rows[0];
@@ -460,8 +454,8 @@ app.post('/api/auth/forgot-password', passwordResetRequestLimiter, requireSameOr
   const email = validateEmail(req.body?.email);
   const { transporter, from } = getMailTransporter();
   const resetBaseUrl = getResetBaseUrl();
-  const [users] = await pool.execute(
-    'SELECT id, email FROM users WHERE email = ?',
+  const { rows: users } = await pool.query(
+    'SELECT id, email FROM users WHERE email = $1',
     [email],
   );
 
@@ -471,13 +465,13 @@ app.post('/api/auth/forgot-password', passwordResetRequestLimiter, requireSameOr
     const resetUrl = getResetUrl(resetBaseUrl, token);
     const userId = String(users[0].id);
     await withTransaction(async connection => {
-      await connection.execute(
-        'UPDATE password_reset_tokens SET used_at = UTC_TIMESTAMP() WHERE user_id = ? AND used_at IS NULL',
+      await connection.query(
+        'UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND used_at IS NULL',
         [userId],
       );
-      await connection.execute(
+      await connection.query(
         `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
-         VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 MINUTE))`,
+         VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL '30 minutes')`,
         [userId, tokenHash],
       );
     });
@@ -490,8 +484,8 @@ app.post('/api/auth/forgot-password', passwordResetRequestLimiter, requireSameOr
         text: `Use this one-time link to reset your LeadLoop password. It expires in ${resetTokenLifetimeMinutes} minutes:\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
       });
     } catch (error) {
-      await pool.execute(
-        'UPDATE password_reset_tokens SET used_at = UTC_TIMESTAMP() WHERE token_hash = ?',
+      await pool.query(
+        'UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE token_hash = $1',
         [tokenHash],
       );
       console.error('Password reset email delivery failed:', error.message);
@@ -514,9 +508,9 @@ app.post('/api/auth/reset-password', passwordResetSubmitLimiter, requireSameOrig
   const tokenHash = createHash('sha256').update(token).digest('hex');
 
   await withTransaction(async connection => {
-    const [tokens] = await connection.execute(
+    const { rows: tokens } = await connection.query(
       `SELECT user_id FROM password_reset_tokens
-       WHERE token_hash = ? AND used_at IS NULL AND expires_at > UTC_TIMESTAMP()
+       WHERE token_hash = $1 AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP
        FOR UPDATE`,
       [tokenHash],
     );
@@ -524,12 +518,12 @@ app.post('/api/auth/reset-password', passwordResetSubmitLimiter, requireSameOrig
       throw new HttpError(400, 'This reset link is invalid or has expired. Request a new one.');
     }
     const userId = String(tokens[0].user_id);
-    await connection.execute(
-      'UPDATE users SET password_hash = ? WHERE id = ?',
+    await connection.query(
+      'UPDATE users SET password_hash = $1 WHERE id = $2',
       [passwordHash, userId],
     );
-    await connection.execute(
-      'UPDATE password_reset_tokens SET used_at = UTC_TIMESTAMP() WHERE user_id = ? AND used_at IS NULL',
+    await connection.query(
+      'UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND used_at IS NULL',
       [userId],
     );
   });
@@ -553,11 +547,11 @@ app.post('/api/public/leads', publicLeadLimiter, requireSameOrigin, asyncRoute(a
   const email = validateEmail(body.email);
   const source = cleanString(body.source).slice(0, 120) || 'website';
   const message = requireString(body.message, 'Message', 5000);
-  const [result] = await pool.execute(
-    'INSERT INTO inbound_leads (name, email, source, message) VALUES (?, ?, ?, ?)',
+  const result = await pool.query(
+    'INSERT INTO inbound_leads (name, email, source, message) VALUES ($1, $2, $3, $4) RETURNING id',
     [name, email, source, message],
   );
-  res.status(201).json({ id: String(result.insertId), message: 'Your message has been received.' });
+  res.status(201).json({ id: String(result.rows[0].id), message: 'Your message has been received.' });
 }));
 
 app.get('/api/health', asyncRoute(async (req, res) => {
@@ -575,13 +569,14 @@ app.get('/api/leads', asyncRoute(async (req, res) => {
 app.post('/api/leads', asyncRoute(async (req, res) => {
   const lead = validateLead(req.body);
   const id = await withTransaction(async connection => {
-    const [result] = await connection.execute(
+    const result = await connection.query(
       `INSERT INTO leads (user_id, name, company, email, stage, value, owner, due_date, status)
-       VALUES (?, ?, ?, ?, 'Lead', ?, ?, ?, 'Active')`,
+       VALUES ($1, $2, $3, $4, 'Lead', $5, $6, $7, 'Active')
+       RETURNING id`,
       [req.userId, lead.name, lead.company, lead.email, lead.value, lead.owner, lead.due],
     );
-    await recordActivity(connection, req.userId, result.insertId, 'Lead created');
-    return String(result.insertId);
+    await recordActivity(connection, req.userId, result.rows[0].id, 'Lead created');
+    return String(result.rows[0].id);
   });
   res.status(201).json(await findLead(req.userId, id));
 }));
@@ -589,37 +584,36 @@ app.post('/api/leads', asyncRoute(async (req, res) => {
 app.patch('/api/leads/:id', asyncRoute(async (req, res) => {
   const id = validateId(req.params.id);
   const body = req.body || {};
-  const updates = [];
-  const values = [];
+  const updates = new Map();
   let activity = null;
 
   if (Object.hasOwn(body, 'stage')) {
     if (!allowedStages.has(body.stage)) throw new HttpError(400, 'Invalid pipeline stage.');
-    updates.push('stage = ?');
-    values.push(body.stage);
+    updates.set('stage', body.stage);
     activity = `Moved to ${body.stage}`;
     if (body.stage === 'Won') {
-      updates.push("status = 'Customer'");
+      updates.set('status', 'Customer');
     }
   }
   if (Object.hasOwn(body, 'status')) {
     if (!allowedStatuses.has(body.status)) throw new HttpError(400, 'Invalid contact status.');
-    updates.push('status = ?');
-    values.push(body.status);
+    updates.set('status', body.status);
   }
-  if (updates.length === 0) throw new HttpError(400, 'No supported lead changes were provided.');
+  if (updates.size === 0) throw new HttpError(400, 'No supported lead changes were provided.');
 
   await withTransaction(async connection => {
-    const [result] = await connection.execute(
-      `UPDATE leads SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`,
-      [...values, id, req.userId],
+    const entries = [...updates.entries()];
+    const assignments = entries.map(([column], index) => `${column} = $${index + 1}`);
+    const values = entries.map(([, value]) => value);
+    values.push(id, req.userId);
+    const result = await connection.query(
+      `UPDATE leads
+       SET ${assignments.join(', ')}, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $${values.length - 1} AND user_id = $${values.length}`,
+      values,
     );
-    if (result.affectedRows === 0) {
-      const [rows] = await connection.execute(
-        'SELECT id FROM leads WHERE id = ? AND user_id = ?',
-        [id, req.userId],
-      );
-      if (rows.length === 0) throw new HttpError(404, 'Lead not found.');
+    if (result.rowCount === 0) {
+      throw new HttpError(404, 'Lead not found.');
     }
     if (activity) await recordActivity(connection, req.userId, id, activity);
   });
@@ -628,20 +622,20 @@ app.patch('/api/leads/:id', asyncRoute(async (req, res) => {
 
 app.delete('/api/leads/:id', asyncRoute(async (req, res) => {
   const id = validateId(req.params.id);
-  const [result] = await pool.execute(
-    'DELETE FROM leads WHERE id = ? AND user_id = ?',
+  const result = await pool.query(
+    'DELETE FROM leads WHERE id = $1 AND user_id = $2',
     [id, req.userId],
   );
-  if (result.affectedRows === 0) throw new HttpError(404, 'Lead not found.');
+  if (result.rowCount === 0) throw new HttpError(404, 'Lead not found.');
   res.json({ ok: true });
 }));
 
 app.get('/api/leads/:id/notes', asyncRoute(async (req, res) => {
   const leadId = validateId(req.params.id);
   await ensureLeadOwner(req.userId, leadId);
-  const [notes] = await pool.execute(
-    `SELECT id, body, DATE_FORMAT(created_at, '%Y-%m-%d') AS created_at
-     FROM lead_notes WHERE lead_id = ? AND user_id = ?
+  const { rows: notes } = await pool.query(
+    `SELECT id, body, TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS created_at
+     FROM lead_notes WHERE lead_id = $1 AND user_id = $2
      ORDER BY created_at DESC, id DESC`,
     [leadId, req.userId],
   );
@@ -653,12 +647,12 @@ app.post('/api/leads/:id/notes', asyncRoute(async (req, res) => {
   const body = requireString(req.body?.body, 'Note', 5000);
   await ensureLeadOwner(req.userId, leadId);
   const id = await withTransaction(async connection => {
-    const [result] = await connection.execute(
-      'INSERT INTO lead_notes (user_id, lead_id, body) VALUES (?, ?, ?)',
+    const result = await connection.query(
+      'INSERT INTO lead_notes (user_id, lead_id, body) VALUES ($1, $2, $3) RETURNING id',
       [req.userId, leadId, body],
     );
     await recordActivity(connection, req.userId, leadId, `Note: ${body}`);
-    return String(result.insertId);
+    return String(result.rows[0].id);
   });
   res.status(201).json({ id, body });
 }));
@@ -669,12 +663,12 @@ app.post('/api/leads/:id/tasks', asyncRoute(async (req, res) => {
   const due = validateDate(req.body?.due);
   await ensureLeadOwner(req.userId, leadId);
   const id = await withTransaction(async connection => {
-    const [result] = await connection.execute(
-      'INSERT INTO lead_tasks (user_id, lead_id, title, due_date) VALUES (?, ?, ?, ?)',
+    const result = await connection.query(
+      'INSERT INTO lead_tasks (user_id, lead_id, title, due_date) VALUES ($1, $2, $3, $4) RETURNING id',
       [req.userId, leadId, title, due],
     );
     await recordActivity(connection, req.userId, leadId, `Follow-up scheduled: ${title}`);
-    return String(result.insertId);
+    return String(result.rows[0].id);
   });
   res.status(201).json({ id, t: title, d: due, done: false });
 }));
@@ -684,16 +678,16 @@ app.patch('/api/tasks/:id', asyncRoute(async (req, res) => {
   if (typeof req.body?.done !== 'boolean') {
     throw new HttpError(400, 'Task completion must be true or false.');
   }
-  const [tasks] = await pool.execute(
-    'SELECT id, lead_id, is_done FROM lead_tasks WHERE id = ? AND user_id = ?',
+  const { rows: tasks } = await pool.query(
+    'SELECT id, lead_id, is_done FROM lead_tasks WHERE id = $1 AND user_id = $2',
     [id, req.userId],
   );
   if (!tasks[0]) throw new HttpError(404, 'Task not found.');
 
   if (Boolean(tasks[0].is_done) !== req.body.done) {
     await withTransaction(async connection => {
-      await connection.execute(
-        'UPDATE lead_tasks SET is_done = ? WHERE id = ? AND user_id = ?',
+      await connection.query(
+        'UPDATE lead_tasks SET is_done = $1 WHERE id = $2 AND user_id = $3',
         [req.body.done, id, req.userId],
       );
       await recordActivity(

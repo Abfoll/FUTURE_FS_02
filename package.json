@@ -11,6 +11,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@vercel/functions": "^4.0.7",
     "bcryptjs": "^3.0.2",
     "cookie-parser": "^1.4.7",
     "dotenv": "^16.6.1",
@@ -18,7 +19,7 @@
     "express-rate-limit": "^8.1.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
-    "mysql2": "^3.14.3",
-    "nodemailer": "^11.1.0"
+    "nodemailer": "^11.1.0",
+    "pg": "^8.23.1"
   }
 }

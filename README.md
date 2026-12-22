@@ -1,6 +1,6 @@
 # LeadLoop CRM
 
-LeadLoop is a lightweight CRM for growing sales teams. The HTML, CSS, and JavaScript frontend is served by an Express API and stores accounts, leads, notes, tasks, and activity in MySQL.
+LeadLoop is a lightweight CRM for growing sales teams. The HTML, CSS, and JavaScript frontend is served by an Express API and stores accounts, leads, notes, tasks, and activity in Neon Postgres.
 
 Open the Express URL, not a static preview or `index.html` directly, so the browser can reach the API.
 
@@ -11,32 +11,32 @@ Open the Express URL, not a static preview or `index.html` directly, so the brow
 - Email-based password reset links using SMTP, with hashed, expiring, single-use tokens
 - User-specific contacts and deals, status updates, notes, follow-up tasks, and activity timeline
 - Dashboard metrics, pipeline Kanban, tasks, and reports
-- Responsive layout; lead data is shared across authenticated sessions through MySQL
+- Responsive layout; lead data is shared across authenticated sessions through PostgreSQL
 
 ## Requirements
 
 - Node.js 20+
-- MySQL 8+
+- A Neon Postgres project (or another PostgreSQL database)
 
 ## Run locally
 
-1. Create a MySQL database and tables by running `schema.sql` with a MySQL account that can create databases and tables:
+1. Create a Neon project and copy its pooled PostgreSQL connection string into `DATABASE_URL`. Run `schema.sql` against the project using the Neon SQL Editor or a direct (unpooled) connection:
 
    ```sh
-   mysql -u root -p < schema.sql
+   psql "$DATABASE_URL_UNPOOLED" -f schema.sql
    ```
 
-   Re-run this command after schema updates; the statements use `IF NOT EXISTS`.
+   Copy the direct connection string from Neon when using this command. Use the direct connection for schema changes; the pooled `DATABASE_URL` is for the running app.
 
-2. Copy `.env.example` to `.env`. Set the database connection values and replace `JWT_SECRET` with a long random secret. For example:
+2. Copy `.env.example` to `.env`. Set `DATABASE_URL` to the pooled connection string and replace `JWT_SECRET` with a long random secret. For example:
 
    ```sh
    cp .env.example .env
    openssl rand -hex 32
    ```
 
-   Put the generated value in `JWT_SECRET`. Use a database user with access to the `leadloop` database; do not use the example credentials in production.
-   If your MySQL server requires TLS, set `DB_SSL_CA` to the path of its trusted CA certificate. Configure `APP_BASE_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` to enable password reset emails. Keep SMTP credentials only in `.env`.
+   Put the generated value in `JWT_SECRET`. Keep database and SMTP credentials out of Git.
+   Configure `APP_BASE_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` to enable password reset emails.
    Use port `587` with `SMTP_SECURE=false` for STARTTLS, or port `465` with `SMTP_SECURE=true` for implicit TLS. Restart the server after changing `.env`.
 
 3. Install dependencies and start the app:
@@ -52,15 +52,17 @@ The app and API use the same origin. The browser session cookie is HTTP-only and
 
 ## Deploy to Vercel
 
-The frontend and Express API deploy together from this repository; Vercel detects the root `server.js` Express app, and serves files in `public/` through its CDN. No separate frontend or backend project is needed.
+The frontend and Express API deploy together from this repository; Vercel detects the root `server.js` Express app, and serves files in `public/` through its CDN. The API uses Neon Postgres through `node-postgres`. No separate frontend or backend project is needed.
 
 1. Push this repository to GitHub and import it in Vercel. Keep the project root at the repository root; Vercel detects the Express app automatically.
-2. Connect a hosted MySQL database that accepts secure connections from Vercel. The local Docker database cannot be used by a deployed app. Apply `schema.sql` to the hosted database once.
-3. In Vercel **Project Settings → Environment Variables**, configure `NODE_ENV=production`, `JWT_SECRET`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and `APP_BASE_URL` using the production deployment URL or custom domain. For a database CA certificate, set `DB_SSL_CA_CONTENT` to the PEM contents; `DB_SSL_CA` is for a local file path.
+2. Create a Neon Postgres project. Run `schema.sql` once using the Neon SQL Editor or a direct connection.
+3. In Vercel **Project Settings → Environment Variables**, configure `NODE_ENV=production`, `DATABASE_URL` (the Neon pooled connection string), `JWT_SECRET`, and `APP_BASE_URL` using `https://futurefs02-theta.vercel.app` or your custom domain.
 4. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` if users should be able to reset passwords. Add secrets in Vercel settings, not to Git.
 5. Deploy. Pushes to the connected production branch create production deployments; pushes to other branches create previews.
 
-See Vercel’s [Express deployment guide](https://vercel.com/docs/frameworks/backend/express) and [environment variable documentation](https://vercel.com/docs/environment-variables).
+The Neon database starts empty; existing records in a MySQL database are not copied automatically. Use Neon's pooled connection string for the Vercel app and a direct connection for schema changes.
+
+See Vercel’s [Express deployment guide](https://vercel.com/docs/frameworks/backend/express), [environment variable documentation](https://vercel.com/docs/environment-variables), and Neon’s [connection guide](https://neon.com/docs/get-started/connect-neon).
 
 ## API
 
@@ -88,4 +90,4 @@ See Vercel’s [Express deployment guide](https://vercel.com/docs/frameworks/bac
 - Login limits count failed attempts; successful sign-ins do not consume the failure allowance.
 - Password reset tokens are stored as SHA-256 hashes, expire after 30 minutes, and are single-use.
 - Set `NODE_ENV=production` behind HTTPS so session cookies are marked secure.
-- This app does not yet include email verification, password reset, billing, or external integrations.
+- This app does not yet include email verification, billing, or external integrations.
